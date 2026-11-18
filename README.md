@@ -365,6 +365,7 @@ per line, one `ok ...`/`error ...` reply per line. Verbs:
 | `ping` | liveness check |
 | `size` | current framebuffer width/height |
 | `capture <path>` | write the current decoded frame to a PNG at `<path>` |
+| `capture-region <path> <x> <y> <width> <height>` | write a bounded framebuffer region to a PNG at `<path>` |
 | `pointer <x> <y> <buttons>` | inject a pointer event |
 | `click <x> <y> <button>` | pointer down+up at a position |
 | `key <keysym> <state>` | inject a key event |

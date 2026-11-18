@@ -19,7 +19,7 @@
 // Required from the parent stack:
 //   FDS_SIZE, get_fds(), process_events(fds)   - the posix poll-loop protocol
 //   get_fb_width(), get_fb_height()            - framebuffer size
-//   get_frame(std::span<uint8_t>)              - copy out decoded BGRA pixels
+//   get_frame()                                 - view decoded BGRA pixels
 //   send_pointer_event(mask, x, y)             - honours --view-only
 //   send_key_event(keysym, state)              - honours --view-only
 //   set_supported_encodings(v), set_encodings()- live encoding re-negotiation
@@ -301,6 +301,15 @@ private:
                 }
                 return capture(path);
             }
+            if (command == "capture-region") {
+                std::string path;
+                int x = 0, y = 0, width = 0, height = 0;
+                in >> std::quoted(path) >> x >> y >> width >> height;
+                if (path.empty() || x < 0 || y < 0 || width <= 0 || height <= 0) {
+                    return "error capture-region needs path x y width height";
+                }
+                return capture_region(path, x, y, width, height);
+            }
             if (command == "pointer") {
                 int x = 0, y = 0, mask = 0;
                 if (!(in >> x >> y >> mask) || mask < 0 || mask > 255) {
@@ -464,12 +473,45 @@ private:
     std::string capture(const std::string& path) {
         int width = parent::get_fb_width();
         int height = parent::get_fb_height();
-        if (width <= 0 || height <= 0) {
+        return capture_region(path, 0, 0, width, height);
+    }
+
+    std::string capture_region(const std::string& path, int x, int y,
+                               int width, int height) {
+        int fb_width = parent::get_fb_width();
+        int fb_height = parent::get_fb_height();
+        if (fb_width <= 0 || fb_height <= 0) {
             return "error no framebuffer yet";
         }
-        m_pixels.resize(static_cast<size_t>(width) * height * 4);
-        parent::get_frame(std::span<uint8_t>{m_pixels});
-        rfb_png::write_png(path.c_str(), m_pixels.data(), width, height);
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            x > fb_width - width || y > fb_height - height) {
+            return "error capture region out of bounds";
+        }
+        size_t region_pixels = static_cast<size_t>(width) *
+            static_cast<size_t>(height);
+        if (region_pixels > std::vector<uint8_t>{}.max_size() / 4) {
+            return "error capture region is too large";
+        }
+        auto frame = parent::get_frame();
+        size_t expected_frame_bytes = static_cast<size_t>(fb_width) *
+            static_cast<size_t>(fb_height) * 4;
+        if (frame.size() != expected_frame_bytes) {
+            return "error framebuffer storage size mismatch";
+        }
+        if (x == 0 && y == 0 && width == fb_width && height == fb_height) {
+            rfb_png::write_png(path.c_str(), frame.data(), width, height);
+        }
+        else {
+            m_region_pixels.resize(region_pixels * 4);
+            for (int row = 0; row < height; ++row) {
+                auto source = frame.data() +
+                    (static_cast<size_t>(y + row) * fb_width + x) * 4;
+                auto destination = m_region_pixels.data() +
+                    static_cast<size_t>(row) * width * 4;
+                std::copy_n(source, static_cast<size_t>(width) * 4, destination);
+            }
+            rfb_png::write_png(path.c_str(), m_region_pixels.data(), width, height);
+        }
         return std::format("ok {}", path);
     }
 
@@ -498,7 +540,7 @@ private:
     socket_helper::unique_socket m_listener{};
     socket_helper::unique_socket m_client{};
     std::string m_pending;
-    std::vector<uint8_t> m_pixels;
+    std::vector<uint8_t> m_region_pixels;
 };
 
 } // namespace rfb_control
