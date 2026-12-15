@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <iomanip>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace rfb_control {
@@ -192,6 +194,36 @@ std::string run_command(Session& session, std::string_view host,
                 return "error key needs keysym state";
             session.send_key_event(keysym, state);
             return "ok";
+        }
+        if (command == "key-hold") {
+            int keysym{}, duration_ms{}, repeat_ms{}, repeat_delay_ms{};
+            if (!(in >> keysym >> duration_ms >> repeat_ms >> repeat_delay_ms) ||
+                keysym < 0 || duration_ms < 50 || duration_ms > 10000 ||
+                repeat_ms < 20 || repeat_ms > 1000 ||
+                repeat_delay_ms < 0 || repeat_delay_ms > 2000)
+                return "error key-hold needs keysym duration_ms repeat_ms repeat_delay_ms";
+            using clock = std::chrono::steady_clock;
+            auto deadline = clock::now() + std::chrono::milliseconds(duration_ms);
+            int down_events = 0;
+            session.send_key_event(keysym, 1);
+            ++down_events;
+            auto next_repeat = clock::now() +
+                std::chrono::milliseconds(repeat_delay_ms);
+            try {
+                while (next_repeat < deadline) {
+                    std::this_thread::sleep_until(next_repeat);
+                    if (clock::now() >= deadline) break;
+                    session.send_key_event(keysym, 1);
+                    ++down_events;
+                    next_repeat += std::chrono::milliseconds(repeat_ms);
+                }
+                std::this_thread::sleep_until(deadline);
+            } catch (...) {
+                session.send_key_event(keysym, 0);
+                throw;
+            }
+            session.send_key_event(keysym, 0);
+            return std::format("ok {}", down_events);
         }
         if (command == "clipboard-set") {
             std::string encoded;

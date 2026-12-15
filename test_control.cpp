@@ -90,6 +90,8 @@ int main() {
           "error click coordinates out of bounds");
     CHECK(run_command(session, "host", 5900, "key 65293 1") == "ok");
     CHECK(session.key == 65293 && session.key_state == 1);
+    CHECK(run_command(session, "host", 5900, "key-hold 120 50 20 100") == "ok 1");
+    CHECK(session.key == 120 && session.key_state == 0);
     CHECK(run_command(session, "host", 5900, "pointer bad 2 1") == "error pointer needs x y buttons");
     CHECK(run_command(session, "host", 5900, "pointer 1 2 256") == "error pointer needs x y buttons");
     CHECK(run_command(session, "host", 5900, "key 65 3") == "error key needs keysym state");
