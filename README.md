@@ -350,6 +350,35 @@ expectation gives a mean error of 0.76 and a worst case of 12.
 `rfb_window_demo` renders to a Wayland surface using DRM (amdgpu BOs exported as
 dma-buf) shared with ROCm/HIP via external memory. Vulkan is no longer used.
 
+`rfb_window_sdl` is the portable CPU-backed alternative. It decodes into BGRA
+host memory and displays through SDL2's software renderer, so it requires no DRM
+node, dma-buf, HIP, or Vulkan. It accepts the same host, port, encoding,
+password, view-only, and control-port arguments used by the native viewers:
+
+```sh
+rfb_window_sdl 127.0.0.1 5900 zrle,raw --view-only --control-port 15911
+```
+
+For a dedicated endpoint that does not create a window or render frames, run
+`rfb_client`. It is a persistent headless RFB client whose loopback
+control socket provides status, input, capture, and raw-frame access:
+
+```sh
+rfb_client 127.0.0.1 5900 zrle,raw --view-only --control-port 15911
+```
+
+The control socket can expose the retained framebuffer directly with
+`framebuffer`.
+The response is a UTF-8 header followed immediately by binary pixels:
+
+```text
+framebuffer bgra32 <width> <height> <byte-count>\n<BGRA bytes>
+```
+
+Read exactly `<byte-count>` bytes after the newline. A client may save/convert
+those pixels to an image or render them in its own viewer without access to the
+local display or a DRM node.
+
 ### Control port
 
 `--control-port <port>` opens a line-oriented text protocol on
@@ -365,7 +394,8 @@ per line, one `ok ...`/`error ...` reply per line. Verbs:
 | `ping` | liveness check |
 | `size` | current framebuffer width/height |
 | `capture <path>` | write the current decoded frame to a PNG at `<path>` |
-| `capture-region <path> <x> <y> <width> <height>` | write a bounded framebuffer region to a PNG at `<path>` |
+| `capture-region <path> <x> <y> <width> <height>` | write a bounded framebuffer region to a PNG at `<path>` (`rfb_window_demo`) |
+| `framebuffer` | stream `framebuffer bgra32 <width> <height> <bytes>\n` followed by exactly `<bytes>` raw BGRA bytes (`rfb_window_sdl`/native control server) |
 | `pointer <x> <y> <buttons>` | inject a pointer event |
 | `click <x> <y> <button>` | pointer down+up at a position |
 | `key <keysym> <state>` | inject a key event |
@@ -414,6 +444,8 @@ out of scope for this first version.
 | `rfb_recorder` | yes | yes |
 | `rfb_server` | test pattern | yes |
 | `rfb_window_demo` | yes | no |
+| `rfb_client` | yes | yes |
+| `rfb_window_sdl` | yes (when SDL2 is available) | yes (when SDL2 is available) |
 | `rfb_window_win32` | no | yes |
 | `test_hip` | yes | no |
 

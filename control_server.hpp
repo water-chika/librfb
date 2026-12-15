@@ -22,6 +22,7 @@ inline constexpr std::size_t max_control_line = 64 * 1024;
 inline constexpr std::size_t max_control_read_bytes = 16 * 1024;
 inline constexpr std::size_t max_control_reads = 4;
 inline constexpr std::size_t max_control_commands = 32;
+inline constexpr std::size_t max_frame_bytes = 256 * 1024 * 1024;
 
 inline std::ptrdiff_t write_control_socket(socket_helper::socket_t socket,
                                            const void* data,
@@ -120,6 +121,47 @@ std::string run_command(Session& session, std::string_view host,
             session.get_rfb(pixels);
             rfb_png::write_png(path.c_str(), pixels.data(), width, height);
             return std::format("ok {}", path);
+        }
+        if (command == "capture-region") {
+            std::string path;
+            int x{}, y{}, width{}, height{};
+            if (!read_argument(in, path) || !(in >> x >> y >> width >> height) ||
+                x < 0 || y < 0 || width <= 0 || height <= 0)
+                return "error capture-region needs path x y width height";
+            int fb_width = session.get_fb_width();
+            int fb_height = session.get_fb_height();
+            if (fb_width <= 0 || fb_height <= 0) return "error no framebuffer yet";
+            if (x > fb_width - width || y > fb_height - height)
+                return "error capture region out of bounds";
+            std::vector<std::uint8_t> frame(
+                static_cast<std::size_t>(fb_width) * fb_height * 4);
+            session.get_rfb(frame);
+            std::vector<std::uint8_t> region(
+                static_cast<std::size_t>(width) * height * 4);
+            for (int row = 0; row < height; ++row) {
+                auto* source = frame.data() +
+                    (static_cast<std::size_t>(y + row) * fb_width + x) * 4;
+                auto* destination = region.data() +
+                    static_cast<std::size_t>(row) * width * 4;
+                std::copy_n(source, static_cast<std::size_t>(width) * 4,
+                            destination);
+            }
+            rfb_png::write_png(path.c_str(), region.data(), width, height);
+            return std::format("ok {}", path);
+        }
+        if (command == "framebuffer") {
+            int width = session.get_fb_width(), height = session.get_fb_height();
+            if (width <= 0 || height <= 0) return "error no framebuffer yet";
+            auto pixels_size = static_cast<std::size_t>(width) *
+                static_cast<std::size_t>(height) * 4;
+            if (pixels_size > max_frame_bytes)
+                return "error framebuffer is too large";
+            std::vector<std::uint8_t> pixels(pixels_size);
+            session.get_rfb(pixels);
+            std::string reply = std::format(
+                "framebuffer bgra32 {} {} {}\n", width, height, pixels.size());
+            reply.append(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+            return reply;
         }
         if (command == "pointer") {
             int x{}, y{}, mask{};
@@ -256,17 +298,22 @@ public:
         if (!m_port) return true;
         // Continue a bounded batch on a later GUI iteration even when all bytes
         // were already read during the previous iteration.
-        if (m_client && m_pending.find('\n') != std::string::npos) {
+        if (m_client && m_output.empty() &&
+            m_pending.find('\n') != std::string::npos) {
             process_pending();
             if (m_quit) return false;
         }
         pollfd fds[2]{{m_listener.get(), POLLIN, 0},
-                      {m_client.get(), POLLIN, 0}};
+                      {m_client.get(), static_cast<short>(
+                          (m_output.empty() ? POLLIN : 0) |
+                          (m_output.empty() ? 0 : POLLOUT)), 0}};
         auto count = m_client ? 2u : 1u;
         if (socket_helper::poll_sockets(fds, count, 0) <= 0) return true;
         // Drain the old controller before accepting its replacement. Otherwise
         // fds[1] describes the old socket but is applied to the fresh handle.
-        if (m_client && (fds[1].revents & POLLIN)) read_commands();
+        if (m_client && (fds[1].revents & POLLOUT)) flush_output();
+        if (m_client && m_output.empty() && (fds[1].revents & POLLIN))
+            read_commands();
         if (m_client && (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL))) drop();
         if (fds[0].revents & POLLIN) {
             m_client = socket_helper::accept_connection(m_listener.get());
@@ -275,24 +322,46 @@ public:
                 return !m_quit;
             }
             m_pending.clear();
+            m_output.clear();
+            m_output_offset = 0;
         }
         return !m_quit;
     }
 
 private:
-    void drop() { m_client.reset(); m_pending.clear(); }
-    void send_all(std::string_view text) {
-        std::size_t sent{};
-        while (sent < text.size()) {
-            auto n = write_control_socket(
-                m_client.get(), text.data() + sent, text.size() - sent);
-            if (n > 0) { sent += static_cast<std::size_t>(n); continue; }
-            if (n < 0 && socket_helper::would_block(socket_helper::last_error())) {
-                drop(); // Never let a non-reading controller block the GUI.
-                return;
+    void drop() {
+        m_client.reset();
+        m_pending.clear();
+        m_output.clear();
+        m_output_offset = 0;
+    }
+    void flush_output() {
+        while (m_client && m_output_offset < m_output.size()) {
+            auto n = write_control_socket(m_client.get(),
+                m_output.data() + m_output_offset,
+                m_output.size() - m_output_offset);
+            if (n > 0) {
+                m_output_offset += static_cast<std::size_t>(n);
+                continue;
             }
-            drop(); return;
+            if (n < 0 && socket_helper::would_block(socket_helper::last_error()))
+                return;
+            drop();
+            return;
         }
+        if (m_output_offset == m_output.size()) {
+            m_output.clear();
+            m_output_offset = 0;
+        }
+    }
+    void send_all(std::string_view text) {
+        if (!m_client) return;
+        if (m_output_offset) {
+            m_output.erase(0, m_output_offset);
+            m_output_offset = 0;
+        }
+        m_output.append(text);
+        flush_output();
     }
     void read_commands() {
         char buffer[4096];
@@ -333,7 +402,11 @@ private:
                 drop();
                 return false;
             }
-            send_all(reply + "\n");
+            // The frame response consists of one newline-terminated header and
+            // exactly the advertised number of binary BGRA bytes. All other
+            // replies remain one line for backwards compatibility.
+            if (reply.starts_with("framebuffer bgra32 ")) send_all(reply);
+            else send_all(reply + "\n");
             if (!m_client) return false;
         }
         if (consumed) m_pending.erase(0, consumed);
@@ -351,6 +424,8 @@ private:
     Session& m_session;
     socket_helper::unique_socket m_listener, m_client;
     std::string m_pending;
+    std::string m_output;
+    std::size_t m_output_offset{};
     bool m_quit{};
 };
 

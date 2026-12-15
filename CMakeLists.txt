@@ -292,6 +292,35 @@ if(BUILD_TESTING)
     add_test(NAME rfb_server_session_tests COMMAND rfb_server_session_tests)
 endif()
 
+# Persistent headless viewer/control endpoint. It decodes and retains the RFB
+# framebuffer for socket clients but never creates a local rendering surface.
+add_executable(rfb_client
+    client.cpp
+    viewer_client.hpp
+    control_server.hpp
+    trace.hpp
+)
+target_compile_features(rfb_client PRIVATE cxx_std_20)
+target_link_libraries(rfb_client PRIVATE rfb)
+
+# CPU-backed interactive viewer. SDL's software renderer presents ordinary
+# host-memory pixels, so this target needs no DRM node, dma-buf, HIP, or Vulkan.
+# It is intentionally available independently of rfb_window_demo's GPU path.
+find_package(SDL2 QUIET)
+if(SDL2_FOUND)
+    add_executable(rfb_window_sdl
+        sdl_viewer.cpp
+        viewer_client.hpp
+        control_server.hpp
+        trace.hpp
+    )
+    target_compile_features(rfb_window_sdl PRIVATE cxx_std_20)
+    target_link_libraries(rfb_window_sdl PRIVATE
+        rfb
+        SDL2::SDL2
+    )
+endif()
+
 # The window demo renders through Wayland + DRM/amdgpu + HIP external
 # memory, which are Linux-only facilities with no Windows equivalent to port
 # to; the Windows counterpart viewer, rfb_window_win32, is defined above and

@@ -28,9 +28,12 @@ struct fake_session {
     std::string record_dir;
     std::string sent_clipboard;
     std::string received_clipboard{"remote text"};
+    std::vector<std::uint8_t> pixels;
     int get_fb_width() const { return width; }
     int get_fb_height() const { return height; }
-    void get_rfb(std::span<std::uint8_t>) {}
+    void get_rfb(std::span<std::uint8_t> output) {
+        std::fill(output.begin(), output.end(), std::uint8_t{0x5a});
+    }
     void send_pointer_event(std::uint32_t mask, int x, int y) {
         pointer_mask = mask; pointer_x = x; pointer_y = y;
     }
@@ -64,6 +67,18 @@ int main() {
     fake_session session;
     using rfb_control::run_command;
     CHECK(run_command(session, "host", 5900, "size") == "ok 800 600");
+    auto frame = run_command(session, "host", 5900, "framebuffer");
+    auto header = std::string{"framebuffer bgra32 800 600 1920000\n"};
+    CHECK(frame.starts_with(header));
+    CHECK(frame.size() == header.size() + 1920000);
+    CHECK(static_cast<unsigned char>(frame[header.size()]) == 0x5a);
+    CHECK(run_command(session, "host", 5900, "frame checkpoint") == "ok");
+    CHECK(run_command(session, "host", 5900,
+        "capture-region /tmp/rfb-control-region.png 10 20 4 3") ==
+        "ok /tmp/rfb-control-region.png");
+    CHECK(run_command(session, "host", 5900,
+        "capture-region /tmp/rfb-control-region.png 799 599 2 2") ==
+        "error capture region out of bounds");
     CHECK(run_command(session, "host", 5900, "pointer 12 34 2") == "ok");
     CHECK(session.pointer_x == 12 && session.pointer_y == 34 && session.pointer_mask == 2);
     CHECK(run_command(session, "host", 5900, "pointer 799 599 0") == "ok");
